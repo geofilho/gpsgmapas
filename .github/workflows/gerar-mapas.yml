@@ -33,25 +33,18 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
           pip install -q osmium shapely numpy
       - name: Baixar a região do Geofabrik
-        # Geofabrik (HTTPS e, se recusar, HTTP) com tentativas; depois o espelho do OpenStreetMap França.
-        # Sem --retry-all-errors no espelho: um 404 não adianta repetir.
+        # Geofabrik (tentativa curta); se recusar, o espelho do OpenStreetMap França, que usa nomes em inglês
+        # (conferidos no log: south, southeast, northeast, north, central-west); por último, Geofabrik de novo com calma.
         run: |
           r="${{ matrix.regiao }}"
+          case "$r" in
+            sul) en=south ;; sudeste) en=southeast ;; nordeste) en=northeast ;; norte) en=north ;; centro-oeste) en=central-west ;;
+          esac
           ok=0
-          for url in "https://download.geofabrik.de/south-america/brazil/$r-latest.osm.pbf" "http://download.geofabrik.de/south-america/brazil/$r-latest.osm.pbf"; do
-            echo "baixando $url"
-            if curl -fsSL --retry 5 --retry-delay 60 --retry-all-errors -o regiao.osm.pbf "$url"; then ok=1; break; fi
-          done
-          if [ $ok = 0 ]; then
-            echo "Geofabrik fora; arquivos do espelho (para conferir os nomes):"
-            curl -fsSL "https://download.openstreetmap.fr/extracts/south-america/brazil/" | grep -o 'href="[^"]*"' | head -60 || true
-            for url in \
-              "https://download.openstreetmap.fr/extracts/south-america/brazil/$r-latest.osm.pbf" \
-              "https://download.openstreetmap.fr/extracts/south-america/brazil/${r//-/_}-latest.osm.pbf"; do
-              echo "baixando $url"
-              if curl -fsSL --retry 3 --retry-delay 30 -o regiao.osm.pbf "$url"; then ok=1; break; fi
-            done
-          fi
+          try() { echo "baixando $1"; curl -fsSL --retry "$2" --retry-delay 30 $3 -o regiao.osm.pbf "$1" && ok=1; }
+          try "https://download.geofabrik.de/south-america/brazil/$r-latest.osm.pbf" 2 --retry-all-errors || true
+          [ $ok = 1 ] || try "https://download.openstreetmap.fr/extracts/south-america/brazil/$en-latest.osm.pbf" 3 "" || true
+          [ $ok = 1 ] || try "https://download.geofabrik.de/south-america/brazil/$r-latest.osm.pbf" 8 --retry-all-errors || true
           ls -la regiao.osm.pbf
       - name: Separar só o que o GPSG usa
         run: |
