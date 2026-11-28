@@ -8,7 +8,10 @@ Para cada estado da região:
                     o índice diz onde cada cidade começa, e o app baixa só o pedaço dela
   regiao-NOME.json  parte do índice com os estados e cidades desta região
 
-Uso: gerar.py ARQUIVO.osm.pbf NOME_DA_REGIAO PASTA_DE_SAIDA
+Uso: gerar.py ARQUIVO.osm.pbf NOME_DA_REGIAO PASTA_DE_SAIDA [SUFIXO]
+
+SUFIXO (ex.: r12) entra no nome dos arquivos. Cada geração tem nomes próprios, então a lista antiga
+continua apontando para arquivos que existem até a lista nova ser publicada.
 """
 import gzip
 import json
@@ -233,6 +236,7 @@ def dentro(geom, lats, lons):
 
 def main():
     origem, regiao, saida = sys.argv[1], sys.argv[2], sys.argv[3]
+    sufixo = f"-{sys.argv[4]}" if len(sys.argv) > 4 and sys.argv[4] else ""
     os.makedirs(saida, exist_ok=True)
     c = Coletor()
     # locations=True guarda a posição dos nós para montar ruas e áreas.
@@ -278,12 +282,14 @@ def main():
         db = os.path.join(tmp, f"estado-{uf.lower()}.db")
         escrever_db(db, NOME_UF[uf], locais, trechos, c.nomes, cz, fx)
         gz = comprimido(db)
-        with open(os.path.join(saida, f"estado-{uf.lower()}.db.gz"), "wb") as f:
+        arq_estado = f"estado-{uf.lower()}{sufixo}.db.gz"
+        arq_cidades = f"cidades-{uf.lower()}{sufixo}.bin"
+        with open(os.path.join(saida, arq_estado), "wb") as f:
             f.write(gz)
         x0, y0, x1, y1 = geom.bounds
         estado = {
             "uf": uf, "nome": NOME_UF[uf], "regiao": NOME_REGIAO[regiao],
-            "arquivo": f"estado-{uf.lower()}.db.gz", "tamanho": len(gz),
+            "arquivo": arq_estado, "tamanho": len(gz),
             "caixa": [round(y0, 5), round(x0, 5), round(y1, 5), round(x1, 5)],
             "locais": len(locais), "cidades": [],
         }
@@ -291,7 +297,7 @@ def main():
 
         # Cidades, uma atrás da outra num arquivo só.
         inicio = 0
-        with open(os.path.join(saida, f"cidades-{uf.lower()}.bin"), "wb") as bin_:
+        with open(os.path.join(saida, arq_cidades), "wb") as bin_:
             for nome, ibge, g in sorted(cidades_uf[uf], key=lambda x: slug(x[0])):
                 gb = shapely.buffer(g, MARGEM_CIDADE)
                 l2, t2, c2, f2 = recorte(gb)
@@ -305,7 +311,7 @@ def main():
                     "caixa": [round(cy0, 5), round(cx0, 5), round(cy1, 5), round(cx1, 5)],
                 })
                 inicio += len(dados)
-        estado["arquivo_cidades"] = f"cidades-{uf.lower()}.bin"
+        estado["arquivo_cidades"] = arq_cidades
         estado["tamanho_cidades"] = inicio
         print(f"{uf}: {len(estado['cidades'])} cidades, {inicio // 1024} KB", flush=True)
         indice["estados"].append(estado)

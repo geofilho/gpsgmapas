@@ -43,17 +43,19 @@ jobs:
           rm regiao.osm.pbf
           ls -la filtrado.osm.pbf
       - name: Gerar os mapas dos estados e cidades
-        run: python gerar.py filtrado.osm.pbf ${{ matrix.regiao }} saida && ls -la saida
+        # O número da geração entra no nome dos arquivos (os antigos só saem depois do índice novo).
+        run: python gerar.py filtrado.osm.pbf ${{ matrix.regiao }} saida r${{ github.run_number }} && ls -la saida
       - name: Publicar (uma publicação por estado)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd saida
-          for f in estado-*.db.gz; do
-            uf=${f#estado-}; uf=${uf%.db.gz}
+          s="-r${{ github.run_number }}"
+          for f in estado-*"$s".db.gz; do
+            uf=${f#estado-}; uf=${uf%"$s".db.gz}
             gh release view "$uf" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
               gh release create "$uf" -R "$GITHUB_REPOSITORY" --title "Mapas: ${uf^^}" --notes "Mapas do GPSG. © colaboradores do OpenStreetMap (ODbL)."
-            gh release upload "$uf" -R "$GITHUB_REPOSITORY" --clobber "estado-$uf.db.gz" "cidades-$uf.bin"
+            gh release upload "$uf" -R "$GITHUB_REPOSITORY" --clobber "estado-$uf$s.db.gz" "cidades-$uf$s.bin"
           done
       - uses: actions/upload-artifact@v4
         with:
@@ -73,7 +75,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 juntar.py partes indice.json
+          # Índice anterior: estados de uma região que falhou continuam com os arquivos de antes.
+          gh release download indice -R "$GITHUB_REPOSITORY" -p indice.json -O anterior.json 2>/dev/null || true
+          python3 juntar.py partes indice.json anterior.json
           gh release view indice -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create indice -R "$GITHUB_REPOSITORY" --title "Índice dos mapas" --notes "Lista de estados e cidades usada pelo app GPSG."
           gh release upload indice -R "$GITHUB_REPOSITORY" --clobber indice.json
+      - name: Apagar arquivos que o índice não usa mais
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for uf in $(cut -d' ' -f1 indice.json.manter | sort -u); do
+            for nome in $(gh release view "$uf" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name'); do
+              if ! grep -qx "$uf $nome" indice.json.manter; then
+                echo "apagando $uf/$nome"
+                gh release delete-asset "$uf" "$nome" -R "$GITHUB_REPOSITORY" -y
+              fi
+            done
+          done
