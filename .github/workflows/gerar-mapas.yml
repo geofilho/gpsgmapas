@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 340
     strategy:
       fail-fast: false
+      # No máximo 3 downloads ao mesmo tempo, para o servidor de mapas não recusar.
+      max-parallel: 3
       matrix:
         regiao: [sul, sudeste, centro-oeste, nordeste, norte]
     steps:
@@ -31,7 +33,18 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
           pip install -q osmium shapely numpy
       - name: Baixar a região do Geofabrik
-        run: curl -fsSL --retry 6 --retry-delay 30 --retry-all-errors -o regiao.osm.pbf "https://download.geofabrik.de/south-america/brazil/${{ matrix.regiao }}-latest.osm.pbf" && ls -la regiao.osm.pbf
+        # Geofabrik primeiro (com tentativas por uns 10 minutos); se continuar fora do ar, o espelho do OpenStreetMap França.
+        run: |
+          r="${{ matrix.regiao }}"
+          for url in \
+            "https://download.geofabrik.de/south-america/brazil/$r-latest.osm.pbf" \
+            "https://download.openstreetmap.fr/extracts/south-america/brazil/$r-latest.osm.pbf" \
+            "https://download.openstreetmap.fr/extracts/south-america/brazil/${r//-/_}-latest.osm.pbf"; do
+            echo "baixando $url"
+            if curl -fsSL --retry 10 --retry-delay 60 --retry-all-errors -o regiao.osm.pbf "$url"; then break; fi
+            rm -f regiao.osm.pbf
+          done
+          ls -la regiao.osm.pbf
       - name: Separar só o que o GPSG usa
         run: |
           osmium tags-filter regiao.osm.pbf \
