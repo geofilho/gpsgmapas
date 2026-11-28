@@ -30,4 +30,8 @@
   <way id="300"><nd ref="40"/><nd ref="41"/><nd ref="42"/><nd ref="40"/><tag k="building" v="yes"/><tag k="shop" v="bakery"/><tag k="name" v="Padaria Pão Quente"/></way>
   <!-- Local fora da cidade, mas no estado -->
   <node id="50" lat="-27.2" lon="-48.9"><tag k="amenity" v="school"/><tag k="name" v="Escola Rural"/></node>
+  <!-- Campo de futebol sem nome e passarela -->
+  <node id="60" lat="-27.6030" lon="-48.5020"><tag k="leisure" v="pitch"/><tag k="sport" v="soccer"/></node>
+  <node id="61" lat="-27.6040" lon="-48.5030"/><node id="62" lat="-27.6040" lon="-48.5028"/><node id="63" lat="-27.6040" lon="-48.5026"/>
+  <way id="400"><nd ref="61"/><nd ref="62"/><nd ref="63"/><tag k="highway" v="footway"/><tag k="bridge" v="yes"/></way>
 </osm>

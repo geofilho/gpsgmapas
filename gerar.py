@@ -54,7 +54,7 @@ UF_IBGE = {
 
 # Etiquetas guardadas de cada local; o app decide o grupo e o tipo falado a partir delas.
 CHAVES_LOCAL = ("amenity", "shop", "tourism", "leisure", "healthcare", "office", "highway", "railway", "religion",
-                "public_transport", "aeroway", "bus")
+                "public_transport", "aeroway", "bus", "sport", "bridge")
 RUAS = {
     "motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street",
     "pedestrian", "service", "road", "motorway_link", "trunk_link", "primary_link", "secondary_link",
@@ -71,9 +71,17 @@ def celula(lat, lon):
     return int(math.floor((lat + 90) * 100)) * 100000 + int(math.floor((lon + 180) * 100))
 
 
+# Locais úteis que quase sempre estão sem nome no mapa; o app dá um nome pelo tipo ("Campo de futebol").
+SEM_NOME_AMENITY = {"atm", "toilets", "drinking_water", "taxi", "bicycle_rental"}
+SEM_NOME_LEISURE = {"pitch", "playground", "fitness_station", "sports_centre", "park", "track"}
+PASSARELA = {"footway", "path", "steps", "cycleway", "pedestrian"}
+
+
 def e_local(t):
     # Pontos de ônibus entram mesmo sem nome.
     if t.get("highway") == "bus_stop" or (t.get("public_transport") == "platform" and t.get("bus") == "yes"):
+        return True
+    if t.get("amenity") in SEM_NOME_AMENITY or t.get("leisure") in SEM_NOME_LEISURE:
         return True
     if not t.get("name"):
         return False
@@ -131,6 +139,12 @@ class Coletor(osmium.SimpleHandler):
     def way(self, w):
         t = w.tags
         nome = t.get("name")
+        # Passarela: calçada ou caminho que é ponte. Vira um local no meio do trecho.
+        if t.get("highway") in PASSARELA and t.get("bridge") not in (None, "no"):
+            pontos = [nd.location for nd in w.nodes if nd.location.valid()]
+            if pontos:
+                meio = pontos[len(pontos) // 2]
+                self.locais.append((f"w{w.id}", nome or "", f"highway={t['highway']};bridge=yes", meio.lat, meio.lon))
         if t.get("highway") not in RUAS or not nome:
             return
         chave = nome.strip().lower()
