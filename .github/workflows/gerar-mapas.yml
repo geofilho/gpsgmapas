@@ -31,7 +31,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
           pip install -q osmium shapely numpy
       - name: Baixar a região do Geofabrik
-        run: curl -fsSL --retry 3 -o regiao.osm.pbf "https://download.geofabrik.de/south-america/brazil/${{ matrix.regiao }}-latest.osm.pbf" && ls -la regiao.osm.pbf
+        run: curl -fsSL --retry 6 --retry-delay 30 --retry-all-errors -o regiao.osm.pbf "https://download.geofabrik.de/south-america/brazil/${{ matrix.regiao }}-latest.osm.pbf" && ls -la regiao.osm.pbf
       - name: Separar só o que o GPSG usa
         run: |
           osmium tags-filter regiao.osm.pbf \
