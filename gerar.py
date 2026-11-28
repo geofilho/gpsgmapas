@@ -13,6 +13,7 @@ Uso: gerar.py ARQUIVO.osm.pbf NOME_DA_REGIAO PASTA_DE_SAIDA [SUFIXO]
 SUFIXO (ex.: r12) entra no nome dos arquivos. Cada geração tem nomes próprios, então a lista antiga
 continua apontando para arquivos que existem até a lista nova ser publicada.
 """
+import array
 import gzip
 import json
 import math
@@ -27,7 +28,8 @@ import osmium
 import shapely
 import shapely.wkb
 
-VERSAO_FORMATO = 1
+# 2: tabelas nos, ruas e arestas (malha para rotas a pé sem internet).
+VERSAO_FORMATO = 2
 
 REGIOES = {
     "norte": ["AC", "AP", "AM", "PA", "RO", "RR", "TO"],
@@ -60,10 +62,64 @@ RUAS = {
     "pedestrian", "service", "road", "motorway_link", "trunk_link", "primary_link", "secondary_link",
     "tertiary_link", "footway", "path", "steps",
 }
+# Malha para rotas a pé (sem internet): vias por onde se anda.
+VIAS_PE = (RUAS - {"motorway", "motorway_link"}) | {"cycleway", "track", "corridor", "bridleway"}
+# Tipo de cada aresta: 0 rua, 1 calçada ou caminho, 2 escada, 3 travessia (faixa), 4 passarela, 5 rodovia grande.
+CAMINHOS = {"footway", "path", "pedestrian", "cycleway", "track", "corridor", "bridleway"}
+
+
+def e_via_pe(t):
+    hw = t.get("highway")
+    if hw not in VIAS_PE or t.get("area") == "yes":
+        return False
+    foot = t.get("foot")
+    if foot == "no":
+        return False
+    if t.get("access") in ("no", "private") and foot not in ("yes", "designated", "permissive"):
+        return False
+    return True
+
+
+def tipo_via(t):
+    hw = t.get("highway")
+    if hw in PASSARELA and t.get("bridge") not in (None, "no"):
+        return 4
+    if hw == "steps":
+        return 2
+    if hw in CAMINHOS:
+        return 3 if t.get("footway") == "crossing" or t.get("path") == "crossing" else 1
+    if hw in ("trunk", "trunk_link"):
+        return 5
+    return 0
+
+
+class ContaNos(osmium.SimpleHandler):
+    """Primeira leitura: quantas vias a pé passam em cada nó (para achar as esquinas da malha)."""
+    def __init__(self):
+        super().__init__()
+        self.refs = array.array("q")
+
+    def way(self, w):
+        if not e_via_pe(w.tags):
+            return
+        nos = [n.ref for n in w.nodes]
+        if len(nos) < 2:
+            return
+        self.refs.extend(nos)
+        # As pontas contam duas vezes: viram nós da malha mesmo sem cruzar nada.
+        self.refs.append(nos[0]); self.refs.append(nos[-1])
+
+
 FERROVIA = {"station", "halt", "subway_entrance", "tram_stop"}
 AEROPORTO = {"aerodrome", "terminal"}
 # Margem em volta da cidade (graus, ~300 m), para os avisos na divisa funcionarem.
 MARGEM_CIDADE = 0.003
+
+
+def distancia(lat1, lon1, lat2, lon2):
+    """Metros entre dois pontos (plano local; ótimo para trechos curtos)."""
+    k = math.cos(math.radians((lat1 + lat2) / 2))
+    return math.hypot((lat2 - lat1) * 111320.0, (lon2 - lon1) * 111320.0 * k)
 
 
 def celula(lat, lon):
@@ -140,8 +196,11 @@ def slug(s):
 
 
 class Coletor(osmium.SimpleHandler):
-    def __init__(self):
+    def __init__(self, esquinas=frozenset()):
         super().__init__()
+        self.esquinas = esquinas  # nós da malha (cruzamentos entre vias a pé e pontas)
+        self.arestas = []     # (a, b, metros, índice do nome ou -1, tipo, pontos do meio em bytes, lat do meio, lon do meio)
+        self.nos = {}         # nó da malha -> (lat, lon)
         self.wkb = osmium.geom.WKBFactory()
         self.locais = []      # (id, nome, etiquetas, lat, lon)
         self.faixas = []      # (id, tipo, lat, lon)
@@ -172,6 +231,8 @@ class Coletor(osmium.SimpleHandler):
             if pontos:
                 meio = pontos[len(pontos) // 2]
                 self.locais.append((f"w{w.id}", nome or "", f"highway={t['highway']};bridge=yes", meio.lat, meio.lon))
+        if e_via_pe(t):
+            self.malha(w, t, nome)
         if t.get("highway") not in RUAS or not nome:
             return
         chave = nome.strip().lower()
@@ -199,6 +260,48 @@ class Coletor(osmium.SimpleHandler):
                 else:
                     c[0].add(idx)
 
+    def indice(self, nome):
+        chave = nome.strip().lower()
+        idx = self.indice_nome.get(chave)
+        if idx is None:
+            idx = len(self.nomes)
+            self.nomes.append(nome.strip())
+            self.indice_nome[chave] = idx
+        return idx
+
+    def malha(self, w, t, nome):
+        """Corta a via nas esquinas: cada pedaço entre dois nós da malha vira uma aresta."""
+        idx = self.indice(nome) if nome else -1
+        tipo = tipo_via(t)
+        inicio = None   # (ref, lat, lon)
+        meio = []       # pontos entre as esquinas
+        metros = 0.0
+        ant = None
+        nos = list(w.nodes)
+        for i, nd in enumerate(nos):
+            if not nd.location.valid():
+                inicio = None; meio = []; metros = 0.0; ant = None
+                continue
+            lat, lon = nd.location.lat, nd.location.lon
+            if ant is not None:
+                metros += distancia(ant[0], ant[1], lat, lon)
+            ant = (lat, lon)
+            esquina = nd.ref in self.esquinas or i == 0 or i == len(nos) - 1
+            if inicio is None:
+                inicio = (nd.ref, lat, lon); meio = []; metros = 0.0
+                continue
+            if esquina:
+                pts = array.array("i")
+                for la, lo in meio:
+                    pts.append(int(round(la * 1e6))); pts.append(int(round(lo * 1e6)))
+                self.nos[inicio[0]] = (inicio[1], inicio[2])
+                self.nos[nd.ref] = (lat, lon)
+                self.arestas.append((inicio[0], nd.ref, round(metros, 1), idx, tipo, pts.tobytes(),
+                                     (inicio[1] + lat) / 2, (inicio[2] + lon) / 2))
+                inicio = (nd.ref, lat, lon); meio = []; metros = 0.0
+            else:
+                meio.append((lat, lon))
+
     def area(self, a):
         t = a.tags
         if t.get("boundary") == "administrative" and t.get("admin_level") in ("4", "8"):
@@ -224,7 +327,7 @@ class Coletor(osmium.SimpleHandler):
             self.locais.append((f"{origem}{a.orig_id()}", t.get("name", ""), etiquetas(t), p.y, p.x))
 
 
-def escrever_db(caminho, nome, locais, trechos, nomes, cruz, faixas):
+def escrever_db(caminho, nome, locais, trechos, nomes, cruz, faixas, arestas=(), nos=None):
     if os.path.exists(caminho):
         os.remove(caminho)
     db = sqlite3.connect(caminho)
@@ -234,6 +337,9 @@ def escrever_db(caminho, nome, locais, trechos, nomes, cruz, faixas):
         CREATE TABLE trechos(rua TEXT, lat1 REAL, lon1 REAL, lat2 REAL, lon2 REAL, celula INTEGER);
         CREATE TABLE cruzamentos(id INTEGER, ruas TEXT, lat REAL, lon REAL, celula INTEGER);
         CREATE TABLE faixas(id INTEGER, tipo TEXT, lat REAL, lon REAL, celula INTEGER);
+        CREATE TABLE nos(id INTEGER PRIMARY KEY, lat REAL, lon REAL);
+        CREATE TABLE ruas(id INTEGER PRIMARY KEY, nome TEXT);
+        CREATE TABLE arestas(a INTEGER, b INTEGER, metros REAL, rua INTEGER, tipo INTEGER, pontos BLOB, celula INTEGER);
     """)
     db.executemany("INSERT INTO info VALUES(?,?)", [
         ("versao", str(VERSAO_FORMATO)), ("nome", nome),
@@ -245,11 +351,23 @@ def escrever_db(caminho, nome, locais, trechos, nomes, cruz, faixas):
     db.executemany("INSERT INTO cruzamentos VALUES(?,?,?,?,?)",
                    ((i, "|".join(sorted(nomes[x] for x in s)), la, lo, celula(la, lo)) for i, s, la, lo in cruz))
     db.executemany("INSERT INTO faixas VALUES(?,?,?,?,?)", ((i, t, la, lo, celula(la, lo)) for i, t, la, lo in faixas))
+    if arestas:
+        usados_nos = set()
+        usadas_ruas = set()
+        for a, b, _, r, _, _, _, _ in arestas:
+            usados_nos.add(a); usados_nos.add(b)
+            if r >= 0:
+                usadas_ruas.add(r)
+        db.executemany("INSERT INTO nos VALUES(?,?,?)", ((n, nos[n][0], nos[n][1]) for n in usados_nos))
+        db.executemany("INSERT INTO ruas VALUES(?,?)", ((r, nomes[r]) for r in usadas_ruas))
+        db.executemany("INSERT INTO arestas VALUES(?,?,?,?,?,?,?)",
+                       ((a, b, m, r, t, p, celula(la, lo)) for a, b, m, r, t, p, la, lo in arestas))
     db.executescript("""
         CREATE INDEX locais_celula ON locais(celula);
         CREATE INDEX trechos_celula ON trechos(celula);
         CREATE INDEX cruzamentos_celula ON cruzamentos(celula);
         CREATE INDEX faixas_celula ON faixas(celula);
+        CREATE INDEX arestas_celula ON arestas(celula);
     """)
     db.commit()
     db.execute("VACUUM")
@@ -279,11 +397,20 @@ def main():
     origem, regiao, saida = sys.argv[1], sys.argv[2], sys.argv[3]
     sufixo = f"-{sys.argv[4]}" if len(sys.argv) > 4 and sys.argv[4] else ""
     os.makedirs(saida, exist_ok=True)
-    c = Coletor()
+    # Primeira leitura: esquinas da malha a pé (nós usados por mais de uma via, e as pontas).
+    conta = ContaNos()
+    conta.apply_file(origem)
+    refs = np.frombuffer(conta.refs, dtype=np.int64)
+    valores, vezes = np.unique(refs, return_counts=True)
+    esquinas = frozenset(valores[vezes >= 2].tolist())
+    del conta, refs, valores, vezes
+    print(f"{len(esquinas)} esquinas na malha a pé", flush=True)
+    c = Coletor(esquinas)
     # locations=True guarda a posição dos nós para montar ruas e áreas.
     c.apply_file(origem, locations=True, idx="flex_mem")
+    c.esquinas = frozenset()
     print(f"{len(c.locais)} locais, {len(c.trechos)} trechos, {len(c.cruzamentos)} cruzamentos, "
-          f"{len(c.faixas)} faixas, {len(c.estados)} estados, {len(c.cidades)} cidades", flush=True)
+          f"{len(c.faixas)} faixas, {len(c.arestas)} arestas, {len(c.estados)} estados, {len(c.cidades)} cidades", flush=True)
 
     loc_lat = np.array([x[3] for x in c.locais]); loc_lon = np.array([x[4] for x in c.locais])
     tr = np.array([[x[1], x[2], x[3], x[4]] for x in c.trechos]).reshape(-1, 4)
@@ -291,11 +418,14 @@ def main():
     cruz = [(k, v[0], v[1], v[2]) for k, v in c.cruzamentos.items()]
     cz_lat = np.array([x[2] for x in cruz]); cz_lon = np.array([x[3] for x in cruz])
     fx_lat = np.array([x[2] for x in c.faixas]); fx_lon = np.array([x[3] for x in c.faixas])
+    ar_lat = np.array([x[6] for x in c.arestas]); ar_lon = np.array([x[7] for x in c.arestas])
 
     def recorte(geom):
         ml, mt, mc, mf = dentro(geom, loc_lat, loc_lon), dentro(geom, tr_lat, tr_lon), dentro(geom, cz_lat, cz_lon), dentro(geom, fx_lat, fx_lon)
+        ma = dentro(geom, ar_lat, ar_lon)
         return ([c.locais[i] for i in np.nonzero(ml)[0]], [c.trechos[i] for i in np.nonzero(mt)[0]],
-                [cruz[i] for i in np.nonzero(mc)[0]], [c.faixas[i] for i in np.nonzero(mf)[0]])
+                [cruz[i] for i in np.nonzero(mc)[0]], [c.faixas[i] for i in np.nonzero(mf)[0]],
+                [c.arestas[i] for i in np.nonzero(ma)[0]])
 
     # Cidades de cada estado: pelo código IBGE; sem código, pelo estado que contém a cidade.
     cidades_uf = {uf: [] for uf in REGIOES[regiao]}
@@ -319,9 +449,9 @@ def main():
                 continue
             geom = shapely.union_all(gs)
         geom = shapely.buffer(geom, MARGEM_CIDADE)
-        locais, trechos, cz, fx = recorte(geom)
+        locais, trechos, cz, fx, ar = recorte(geom)
         db = os.path.join(tmp, f"estado-{uf.lower()}.db")
-        escrever_db(db, NOME_UF[uf], locais, trechos, c.nomes, cz, fx)
+        escrever_db(db, NOME_UF[uf], locais, trechos, c.nomes, cz, fx, ar, c.nos)
         gz = comprimido(db)
         arq_estado = f"estado-{uf.lower()}{sufixo}.db.gz"
         arq_cidades = f"cidades-{uf.lower()}{sufixo}.bin"
@@ -334,16 +464,16 @@ def main():
             "caixa": [round(y0, 5), round(x0, 5), round(y1, 5), round(x1, 5)],
             "locais": len(locais), "cidades": [],
         }
-        print(f"{uf}: {len(locais)} locais, {len(trechos)} trechos, {len(gz) // 1024} KB", flush=True)
+        print(f"{uf}: {len(locais)} locais, {len(trechos)} trechos, {len(ar)} arestas, {len(gz) // 1024} KB", flush=True)
 
         # Cidades, uma atrás da outra num arquivo só.
         inicio = 0
         with open(os.path.join(saida, arq_cidades), "wb") as bin_:
             for nome, ibge, g in sorted(cidades_uf[uf], key=lambda x: slug(x[0])):
                 gb = shapely.buffer(g, MARGEM_CIDADE)
-                l2, t2, c2, f2 = recorte(gb)
+                l2, t2, c2, f2, a2 = recorte(gb)
                 db2 = os.path.join(tmp, "cidade.db")
-                escrever_db(db2, nome, l2, t2, c.nomes, c2, f2)
+                escrever_db(db2, nome, l2, t2, c.nomes, c2, f2, a2, c.nos)
                 dados = comprimido(db2)
                 bin_.write(dados)
                 cx0, cy0, cx1, cy1 = gb.bounds
