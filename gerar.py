@@ -50,13 +50,15 @@ UF_IBGE = {
 }
 
 # Etiquetas guardadas de cada local; o app decide o grupo e o tipo falado a partir delas.
-CHAVES_LOCAL = ("amenity", "shop", "tourism", "leisure", "healthcare", "office", "highway", "railway", "religion", "public_transport")
+CHAVES_LOCAL = ("amenity", "shop", "tourism", "leisure", "healthcare", "office", "highway", "railway", "religion",
+                "public_transport", "aeroway", "bus")
 RUAS = {
     "motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street",
     "pedestrian", "service", "road", "motorway_link", "trunk_link", "primary_link", "secondary_link",
     "tertiary_link", "footway", "path", "steps",
 }
 FERROVIA = {"station", "halt", "subway_entrance", "tram_stop"}
+AEROPORTO = {"aerodrome", "terminal"}
 # Margem em volta da cidade (graus, ~300 m), para os avisos na divisa funcionarem.
 MARGEM_CIDADE = 0.003
 
@@ -67,13 +69,15 @@ def celula(lat, lon):
 
 
 def e_local(t):
-    if t.get("highway") == "bus_stop":
+    # Pontos de ônibus entram mesmo sem nome.
+    if t.get("highway") == "bus_stop" or (t.get("public_transport") == "platform" and t.get("bus") == "yes"):
         return True
     if not t.get("name"):
         return False
     if any(k in t for k in ("amenity", "shop", "tourism", "leisure", "healthcare")):
         return True
-    return t.get("office") == "government" or t.get("railway") in FERROVIA
+    return (t.get("office") == "government" or t.get("railway") in FERROVIA or t.get("aeroway") in AEROPORTO
+            or t.get("public_transport") == "station")
 
 
 def etiquetas(t):
