@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6">
+  <!-- Divisa do estado (quadrado grande) -->
+  <node id="1" lat="-28.0" lon="-49.0"/><node id="2" lat="-28.0" lon="-48.0"/>
+  <node id="3" lat="-27.0" lon="-48.0"/><node id="4" lat="-27.0" lon="-49.0"/>
+  <way id="100"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/></way>
+  <relation id="1000"><member type="way" ref="100" role="outer"/>
+    <tag k="type" v="boundary"/><tag k="boundary" v="administrative"/><tag k="admin_level" v="4"/>
+    <tag k="ISO3166-2" v="BR-SC"/><tag k="name" v="Santa Catarina"/></relation>
+  <!-- Cidade (quadrado pequeno) -->
+  <node id="5" lat="-27.7" lon="-48.6"/><node id="6" lat="-27.7" lon="-48.4"/>
+  <node id="7" lat="-27.5" lon="-48.4"/><node id="8" lat="-27.5" lon="-48.6"/>
+  <way id="101"><nd ref="5"/><nd ref="6"/><nd ref="7"/><nd ref="8"/><nd ref="5"/></way>
+  <relation id="1001"><member type="way" ref="101" role="outer"/>
+    <tag k="type" v="boundary"/><tag k="boundary" v="administrative"/><tag k="admin_level" v="8"/>
+    <tag k="IBGE:GEOCODIGO" v="4205407"/><tag k="name" v="Florianópolis"/></relation>
+  <!-- Duas ruas que se cruzam no nó 21 -->
+  <node id="20" lat="-27.600" lon="-48.500"/><node id="21" lat="-27.601" lon="-48.500"/><node id="22" lat="-27.602" lon="-48.500"/>
+  <node id="23" lat="-27.601" lon="-48.501"/><node id="24" lat="-27.601" lon="-48.499"/>
+  <way id="200"><nd ref="20"/><nd ref="21"/><nd ref="22"/><tag k="highway" v="residential"/><tag k="name" v="Rua Congonhas"/></way>
+  <way id="201"><nd ref="23"/><nd ref="21"/><nd ref="24"/><tag k="highway" v="residential"/><tag k="name" v="R. das Flores"/></way>
+  <!-- Locais, faixa e semáforo -->
+  <node id="30" lat="-27.6005" lon="-48.5002"><tag k="amenity" v="pharmacy"/><tag k="name" v="Farmácia Popular"/></node>
+  <node id="31" lat="-27.6012" lon="-48.5001"><tag k="highway" v="bus_stop"/></node>
+  <node id="32" lat="-27.6009" lon="-48.5000"><tag k="highway" v="crossing"/><tag k="crossing" v="traffic_signals"/></node>
+  <node id="33" lat="-27.6015" lon="-48.5000"><tag k="highway" v="crossing"/><tag k="crossing" v="unmarked"/></node>
+  <node id="34" lat="-27.6005" lon="-48.5002"><tag k="amenity" v="bench"/></node>
+  <!-- Padaria como área (prédio) -->
+  <node id="40" lat="-27.6020" lon="-48.5010"/><node id="41" lat="-27.6020" lon="-48.5008"/><node id="42" lat="-27.6018" lon="-48.5008"/>
+  <way id="300"><nd ref="40"/><nd ref="41"/><nd ref="42"/><nd ref="40"/><tag k="building" v="yes"/><tag k="shop" v="bakery"/><tag k="name" v="Padaria Pão Quente"/></way>
+  <!-- Local fora da cidade, mas no estado -->
+  <node id="50" lat="-27.2" lon="-48.9"><tag k="amenity" v="school"/><tag k="name" v="Escola Rural"/></node>
+</osm>

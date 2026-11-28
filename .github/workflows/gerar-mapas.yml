@@ -1,0 +1,78 @@
+name: Gerar mapas
+
+# Todo mês (dia 3) e quando pedido à mão em Actions > Gerar mapas > Run workflow.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 6 3 * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gerar-mapas
+  cancel-in-progress: false
+
+jobs:
+  regiao:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        regiao: [sul, sudeste, centro-oeste, nordeste, norte]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Ferramentas
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+          pip install -q osmium shapely numpy
+      - name: Baixar a região do Geofabrik
+        run: curl -fsSL --retry 3 -o regiao.osm.pbf "https://download.geofabrik.de/south-america/brazil/${{ matrix.regiao }}-latest.osm.pbf" && ls -la regiao.osm.pbf
+      - name: Separar só o que o GPSG usa
+        run: |
+          osmium tags-filter regiao.osm.pbf \
+            nwr/amenity nwr/shop nwr/tourism nwr/leisure nwr/healthcare nwr/office=government \
+            n/highway=bus_stop,crossing,traffic_signals nwr/railway=station,halt,subway_entrance,tram_stop \
+            w/highway r/boundary=administrative \
+            -o filtrado.osm.pbf
+          rm regiao.osm.pbf
+          ls -la filtrado.osm.pbf
+      - name: Gerar os mapas dos estados e cidades
+        run: python gerar.py filtrado.osm.pbf ${{ matrix.regiao }} saida && ls -la saida
+      - name: Publicar (uma publicação por estado)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd saida
+          for f in estado-*.db.gz; do
+            uf=${f#estado-}; uf=${uf%.db.gz}
+            gh release view "$uf" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+              gh release create "$uf" -R "$GITHUB_REPOSITORY" --title "Mapas: ${uf^^}" --notes "Mapas do GPSG. © colaboradores do OpenStreetMap (ODbL)."
+            gh release upload "$uf" -R "$GITHUB_REPOSITORY" --clobber "estado-$uf.db.gz" "cidades-$uf.bin"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: regiao-${{ matrix.regiao }}
+          path: saida/regiao-*.json
+
+  indice:
+    needs: regiao
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: partes
+      - name: Montar e publicar o índice
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 juntar.py partes indice.json
+          gh release view indice -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create indice -R "$GITHUB_REPOSITORY" --title "Índice dos mapas" --notes "Lista de estados e cidades usada pelo app GPSG."
+          gh release upload indice -R "$GITHUB_REPOSITORY" --clobber indice.json

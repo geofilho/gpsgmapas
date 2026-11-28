@@ -1,0 +1,5 @@
+__pycache__/
+saida/
+partes/
+*.osm.pbf
+indice.json

@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""
+Gera os mapas do GPSG a partir de um recorte do OpenStreetMap (.osm.pbf ou .osm).
+
+Para cada estado da região:
+  estado-XX.db.gz   mapa do estado inteiro (SQLite comprimido)
+  cidades-XX.bin    os mapas de todas as cidades, um atrás do outro (cada um é um SQLite comprimido);
+                    o índice diz onde cada cidade começa, e o app baixa só o pedaço dela
+  regiao-NOME.json  parte do índice com os estados e cidades desta região
+
+Uso: gerar.py ARQUIVO.osm.pbf NOME_DA_REGIAO PASTA_DE_SAIDA
+"""
+import gzip
+import json
+import math
+import os
+import sqlite3
+import sys
+import tempfile
+import unicodedata
+
+import numpy as np
+import osmium
+import shapely
+import shapely.wkb
+
+VERSAO_FORMATO = 1
+
+REGIOES = {
+    "norte": ["AC", "AP", "AM", "PA", "RO", "RR", "TO"],
+    "nordeste": ["AL", "BA", "CE", "MA", "PB", "PE", "PI", "RN", "SE"],
+    "centro-oeste": ["DF", "GO", "MT", "MS"],
+    "sudeste": ["ES", "MG", "RJ", "SP"],
+    "sul": ["PR", "RS", "SC"],
+}
+NOME_REGIAO = {"norte": "Norte", "nordeste": "Nordeste", "centro-oeste": "Centro-Oeste", "sudeste": "Sudeste", "sul": "Sul"}
+NOME_UF = {
+    "AC": "Acre", "AL": "Alagoas", "AP": "Amapá", "AM": "Amazonas", "BA": "Bahia", "CE": "Ceará",
+    "DF": "Distrito Federal", "ES": "Espírito Santo", "GO": "Goiás", "MA": "Maranhão", "MT": "Mato Grosso",
+    "MS": "Mato Grosso do Sul", "MG": "Minas Gerais", "PA": "Pará", "PB": "Paraíba", "PR": "Paraná",
+    "PE": "Pernambuco", "PI": "Piauí", "RJ": "Rio de Janeiro", "RN": "Rio Grande do Norte",
+    "RS": "Rio Grande do Sul", "RO": "Rondônia", "RR": "Roraima", "SC": "Santa Catarina", "SP": "São Paulo",
+    "SE": "Sergipe", "TO": "Tocantins",
+}
+# Dois primeiros dígitos do código IBGE do município = estado.
+UF_IBGE = {
+    "11": "RO", "12": "AC", "13": "AM", "14": "RR", "15": "PA", "16": "AP", "17": "TO", "21": "MA", "22": "PI",
+    "23": "CE", "24": "RN", "25": "PB", "26": "PE", "27": "AL", "28": "SE", "29": "BA", "31": "MG", "32": "ES",
+    "33": "RJ", "35": "SP", "41": "PR", "42": "SC", "43": "RS", "50": "MS", "51": "MT", "52": "GO", "53": "DF",
+}
+
+# Etiquetas guardadas de cada local; o app decide o grupo e o tipo falado a partir delas.
+CHAVES_LOCAL = ("amenity", "shop", "tourism", "leisure", "healthcare", "office", "highway", "railway", "religion", "public_transport")
+RUAS = {
+    "motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street",
+    "pedestrian", "service", "road", "motorway_link", "trunk_link", "primary_link", "secondary_link",
+    "tertiary_link", "footway", "path", "steps",
+}
+FERROVIA = {"station", "halt", "subway_entrance", "tram_stop"}
+# Margem em volta da cidade (graus, ~300 m), para os avisos na divisa funcionarem.
+MARGEM_CIDADE = 0.003
+
+
+def celula(lat, lon):
+    """Quadrado de 0,01 grau (~1 km) usado para buscar rápido no celular."""
+    return int(math.floor((lat + 90) * 100)) * 100000 + int(math.floor((lon + 180) * 100))
+
+
+def e_local(t):
+    if t.get("highway") == "bus_stop":
+        return True
+    if not t.get("name"):
+        return False
+    if any(k in t for k in ("amenity", "shop", "tourism", "leisure", "healthcare")):
+        return True
+    return t.get("office") == "government" or t.get("railway") in FERROVIA
+
+
+def etiquetas(t):
+    return ";".join(f"{k}={t[k].replace(';', ',')}" for k in CHAVES_LOCAL if k in t)
+
+
+def tipo_faixa(t):
+    hw = t.get("highway")
+    if hw == "traffic_signals":
+        return "semáforo"
+    c = t.get("crossing", "")
+    if c == "unmarked" or c == "no":
+        return None
+    if c == "traffic_signals" or t.get("crossing:signals") == "yes":
+        return "faixa de pedestre com semáforo"
+    return "faixa de pedestre"
+
+
+def slug(s):
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()
+    return "".join(c if c.isalnum() else "-" for c in s).strip("-")
+
+
+class Coletor(osmium.SimpleHandler):
+    def __init__(self):
+        super().__init__()
+        self.wkb = osmium.geom.WKBFactory()
+        self.locais = []      # (id, nome, etiquetas, lat, lon)
+        self.faixas = []      # (id, tipo, lat, lon)
+        self.trechos = []     # (indice do nome, lat1, lon1, lat2, lon2)
+        self.nomes = []       # nome de exibição
+        self.indice_nome = {}  # nome em minúsculas -> índice
+        self.rua_do_no = {}   # nó -> índice do primeiro nome de rua que passa nele
+        self.cruzamentos = {}  # nó -> [conjunto de índices de nomes, lat, lon]
+        self.estados = {}     # UF -> geometria
+        self.cidades = []     # (nome, ibge, geometria)
+
+    def node(self, n):
+        t = n.tags
+        if t.get("highway") in ("crossing", "traffic_signals"):
+            tipo = tipo_faixa(t)
+            if tipo:
+                self.faixas.append((n.id, tipo, n.location.lat, n.location.lon))
+            return
+        if e_local(t):
+            self.locais.append((f"n{n.id}", t.get("name", ""), etiquetas(t), n.location.lat, n.location.lon))
+
+    def way(self, w):
+        t = w.tags
+        nome = t.get("name")
+        if t.get("highway") not in RUAS or not nome:
+            return
+        chave = nome.strip().lower()
+        idx = self.indice_nome.get(chave)
+        if idx is None:
+            idx = len(self.nomes)
+            self.nomes.append(nome.strip())
+            self.indice_nome[chave] = idx
+        anterior = None
+        for nd in w.nodes:
+            if not nd.location.valid():
+                anterior = None
+                continue
+            lat, lon = nd.location.lat, nd.location.lon
+            if anterior is not None:
+                self.trechos.append((idx, anterior[0], anterior[1], lat, lon))
+            anterior = (lat, lon)
+            velho = self.rua_do_no.get(nd.ref)
+            if velho is None:
+                self.rua_do_no[nd.ref] = idx
+            elif velho != idx:
+                c = self.cruzamentos.get(nd.ref)
+                if c is None:
+                    self.cruzamentos[nd.ref] = [{velho, idx}, lat, lon]
+                else:
+                    c[0].add(idx)
+
+    def area(self, a):
+        t = a.tags
+        if t.get("boundary") == "administrative" and t.get("admin_level") in ("4", "8"):
+            try:
+                g = shapely.make_valid(shapely.wkb.loads(self.wkb.create_multipolygon(a), hex=True))
+            except Exception:
+                return
+            if t.get("admin_level") == "4":
+                iso = t.get("ISO3166-2", "")
+                if iso.startswith("BR-"):
+                    self.estados[iso[3:]] = g
+            elif t.get("name"):
+                ibge = t.get("IBGE:GEOCODIGO") or t.get("ref:IBGE") or ""
+                self.cidades.append((t.get("name").strip(), ibge, g))
+            return
+        if e_local(t):
+            try:
+                g = shapely.wkb.loads(self.wkb.create_multipolygon(a), hex=True)
+                p = g.representative_point()
+            except Exception:
+                return
+            origem = "w" if a.from_way() else "r"
+            self.locais.append((f"{origem}{a.orig_id()}", t.get("name", ""), etiquetas(t), p.y, p.x))
+
+
+def escrever_db(caminho, nome, locais, trechos, nomes, cruz, faixas):
+    if os.path.exists(caminho):
+        os.remove(caminho)
+    db = sqlite3.connect(caminho)
+    db.executescript("""
+        CREATE TABLE info(chave TEXT PRIMARY KEY, valor TEXT);
+        CREATE TABLE locais(id TEXT, nome TEXT, etiquetas TEXT, lat REAL, lon REAL, celula INTEGER);
+        CREATE TABLE trechos(rua TEXT, lat1 REAL, lon1 REAL, lat2 REAL, lon2 REAL, celula INTEGER);
+        CREATE TABLE cruzamentos(id INTEGER, ruas TEXT, lat REAL, lon REAL, celula INTEGER);
+        CREATE TABLE faixas(id INTEGER, tipo TEXT, lat REAL, lon REAL, celula INTEGER);
+    """)
+    db.executemany("INSERT INTO info VALUES(?,?)", [
+        ("versao", str(VERSAO_FORMATO)), ("nome", nome),
+        ("fonte", "© colaboradores do OpenStreetMap (ODbL)"),
+    ])
+    db.executemany("INSERT INTO locais VALUES(?,?,?,?,?,?)", ((i, n, e, la, lo, celula(la, lo)) for i, n, e, la, lo in locais))
+    db.executemany("INSERT INTO trechos VALUES(?,?,?,?,?,?)",
+                   ((nomes[r], a, b, c, d, celula((a + c) / 2, (b + d) / 2)) for r, a, b, c, d in trechos))
+    db.executemany("INSERT INTO cruzamentos VALUES(?,?,?,?,?)",
+                   ((i, "|".join(sorted(nomes[x] for x in s)), la, lo, celula(la, lo)) for i, s, la, lo in cruz))
+    db.executemany("INSERT INTO faixas VALUES(?,?,?,?,?)", ((i, t, la, lo, celula(la, lo)) for i, t, la, lo in faixas))
+    db.executescript("""
+        CREATE INDEX locais_celula ON locais(celula);
+        CREATE INDEX trechos_celula ON trechos(celula);
+        CREATE INDEX cruzamentos_celula ON cruzamentos(celula);
+        CREATE INDEX faixas_celula ON faixas(celula);
+    """)
+    db.commit()
+    db.execute("VACUUM")
+    db.close()
+
+
+def comprimido(caminho):
+    with open(caminho, "rb") as f:
+        return gzip.compress(f.read(), compresslevel=9)
+
+
+def dentro(geom, lats, lons):
+    """Máscara dos pontos dentro da geometria (com corte rápido pelo retângulo antes)."""
+    if len(lats) == 0:
+        return np.zeros(0, dtype=bool)
+    x0, y0, x1, y1 = geom.bounds
+    caixa = (lons >= x0) & (lons <= x1) & (lats >= y0) & (lats <= y1)
+    m = np.zeros(len(lats), dtype=bool)
+    idx = np.nonzero(caixa)[0]
+    if len(idx):
+        shapely.prepare(geom)
+        m[idx] = shapely.contains_xy(geom, lons[idx], lats[idx])
+    return m
+
+
+def main():
+    origem, regiao, saida = sys.argv[1], sys.argv[2], sys.argv[3]
+    os.makedirs(saida, exist_ok=True)
+    c = Coletor()
+    # locations=True guarda a posição dos nós para montar ruas e áreas.
+    c.apply_file(origem, locations=True, idx="flex_mem")
+    print(f"{len(c.locais)} locais, {len(c.trechos)} trechos, {len(c.cruzamentos)} cruzamentos, "
+          f"{len(c.faixas)} faixas, {len(c.estados)} estados, {len(c.cidades)} cidades", flush=True)
+
+    loc_lat = np.array([x[3] for x in c.locais]); loc_lon = np.array([x[4] for x in c.locais])
+    tr = np.array([[x[1], x[2], x[3], x[4]] for x in c.trechos]).reshape(-1, 4)
+    tr_lat = (tr[:, 0] + tr[:, 2]) / 2; tr_lon = (tr[:, 1] + tr[:, 3]) / 2
+    cruz = [(k, v[0], v[1], v[2]) for k, v in c.cruzamentos.items()]
+    cz_lat = np.array([x[2] for x in cruz]); cz_lon = np.array([x[3] for x in cruz])
+    fx_lat = np.array([x[2] for x in c.faixas]); fx_lon = np.array([x[3] for x in c.faixas])
+
+    def recorte(geom):
+        ml, mt, mc, mf = dentro(geom, loc_lat, loc_lon), dentro(geom, tr_lat, tr_lon), dentro(geom, cz_lat, cz_lon), dentro(geom, fx_lat, fx_lon)
+        return ([c.locais[i] for i in np.nonzero(ml)[0]], [c.trechos[i] for i in np.nonzero(mt)[0]],
+                [cruz[i] for i in np.nonzero(mc)[0]], [c.faixas[i] for i in np.nonzero(mf)[0]])
+
+    # Cidades de cada estado: pelo código IBGE; sem código, pelo estado que contém a cidade.
+    cidades_uf = {uf: [] for uf in REGIOES[regiao]}
+    for nome, ibge, g in c.cidades:
+        uf = UF_IBGE.get(ibge[:2]) if ibge else None
+        if uf is None:
+            p = g.representative_point()
+            uf = next((u for u, eg in c.estados.items() if eg.contains(p)), None)
+        if uf in cidades_uf:
+            cidades_uf[uf].append((nome, ibge, g))
+
+    indice = {"regiao": NOME_REGIAO[regiao], "estados": []}
+    tmp = tempfile.mkdtemp()
+    for uf in REGIOES[regiao]:
+        geom = c.estados.get(uf)
+        if geom is None:
+            # Sem a divisa do estado no mapa: usa a união das cidades.
+            gs = [g for _, _, g in cidades_uf[uf]]
+            if not gs:
+                print(f"AVISO: {uf} sem divisa e sem cidades, ignorado", flush=True)
+                continue
+            geom = shapely.union_all(gs)
+        geom = shapely.buffer(geom, MARGEM_CIDADE)
+        locais, trechos, cz, fx = recorte(geom)
+        db = os.path.join(tmp, f"estado-{uf.lower()}.db")
+        escrever_db(db, NOME_UF[uf], locais, trechos, c.nomes, cz, fx)
+        gz = comprimido(db)
+        with open(os.path.join(saida, f"estado-{uf.lower()}.db.gz"), "wb") as f:
+            f.write(gz)
+        x0, y0, x1, y1 = geom.bounds
+        estado = {
+            "uf": uf, "nome": NOME_UF[uf], "regiao": NOME_REGIAO[regiao],
+            "arquivo": f"estado-{uf.lower()}.db.gz", "tamanho": len(gz),
+            "caixa": [round(y0, 5), round(x0, 5), round(y1, 5), round(x1, 5)],
+            "locais": len(locais), "cidades": [],
+        }
+        print(f"{uf}: {len(locais)} locais, {len(trechos)} trechos, {len(gz) // 1024} KB", flush=True)
+
+        # Cidades, uma atrás da outra num arquivo só.
+        inicio = 0
+        with open(os.path.join(saida, f"cidades-{uf.lower()}.bin"), "wb") as bin_:
+            for nome, ibge, g in sorted(cidades_uf[uf], key=lambda x: slug(x[0])):
+                gb = shapely.buffer(g, MARGEM_CIDADE)
+                l2, t2, c2, f2 = recorte(gb)
+                db2 = os.path.join(tmp, "cidade.db")
+                escrever_db(db2, nome, l2, t2, c.nomes, c2, f2)
+                dados = comprimido(db2)
+                bin_.write(dados)
+                cx0, cy0, cx1, cy1 = gb.bounds
+                estado["cidades"].append({
+                    "nome": nome, "ibge": ibge, "inicio": inicio, "tamanho": len(dados),
+                    "caixa": [round(cy0, 5), round(cx0, 5), round(cy1, 5), round(cx1, 5)],
+                })
+                inicio += len(dados)
+        estado["arquivo_cidades"] = f"cidades-{uf.lower()}.bin"
+        estado["tamanho_cidades"] = inicio
+        print(f"{uf}: {len(estado['cidades'])} cidades, {inicio // 1024} KB", flush=True)
+        indice["estados"].append(estado)
+
+    with open(os.path.join(saida, f"regiao-{regiao}.json"), "w", encoding="utf-8") as f:
+        json.dump(indice, f, ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    main()
