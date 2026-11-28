@@ -95,16 +95,43 @@ def etiquetas(t):
     return ";".join(f"{k}={t[k].replace(';', ',')}" for k in CHAVES_LOCAL if k in t)
 
 
+# Redutores de velocidade (traffic_calming): lombadas, quebra-molas e parecidos.
+LOMBADAS = {
+    "bump": "lombada", "hump": "lombada", "yes": "lombada", "cushion": "lombada", "mini_bumps": "lombada",
+    "table": "lombada elevada", "rumble_strip": "sonorizador", "chicane": "chicane",
+    "choker": "estreitamento da pista", "dip": "valeta",
+}
+
+
+def e_faixa(t):
+    """Nó que vai para a tabela faixas: travessias, semáforos, lombadas e passagens de nível."""
+    return (t.get("highway") in ("crossing", "traffic_signals") or "traffic_calming" in t
+            or t.get("railway") in ("level_crossing", "crossing"))
+
+
 def tipo_faixa(t):
+    # Mesmo critério do app (geofilho/gpsg, osm/Osm.kt, pedestrianKind).
     hw = t.get("highway")
+    tc = t.get("traffic_calming")
+    rw = t.get("railway")
+    if rw == "level_crossing":
+        return "passagem de nível"
+    if rw == "crossing":
+        return "travessia de trilho"
     if hw == "traffic_signals":
         return "semáforo"
-    c = t.get("crossing", "")
-    if c == "unmarked" or c == "no":
-        return None
-    if c == "traffic_signals" or t.get("crossing:signals") == "yes":
-        return "faixa de pedestre com semáforo"
-    return "faixa de pedestre"
+    if hw == "crossing":
+        c = t.get("crossing", "")
+        if c == "unmarked" or c == "no":
+            return LOMBADAS.get(tc) if tc else None
+        if tc == "table":
+            return "faixa de pedestre elevada"
+        if c == "traffic_signals" or t.get("crossing:signals") == "yes":
+            return "faixa de pedestre com semáforo"
+        return "faixa de pedestre"
+    if tc:
+        return LOMBADAS.get(tc)
+    return None
 
 
 def slug(s):
@@ -128,7 +155,7 @@ class Coletor(osmium.SimpleHandler):
 
     def node(self, n):
         t = n.tags
-        if t.get("highway") in ("crossing", "traffic_signals"):
+        if e_faixa(t):
             tipo = tipo_faixa(t)
             if tipo:
                 self.faixas.append((n.id, tipo, n.location.lat, n.location.lon))
