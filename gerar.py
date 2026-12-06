@@ -250,7 +250,7 @@ def detalhes_faixa(t):
 
 # Barreiras numa via a pé (nó): o que falar.
 OBSTACULOS = {
-    "bollard": "frade", "block": "bloco de concreto", "chain": "corrente", "rope": "corda",
+    "bollard": "pilarete", "block": "bloco de concreto", "chain": "corrente", "rope": "corda",
     "gate": "portão", "swing_gate": "portão", "kissing_gate": "portão", "wicket_gate": "portão",
     "lift_gate": "cancela", "turnstile": "catraca", "full-height_turnstile": "catraca",
     "cycle_barrier": "barreira de bicicleta", "stile": "passagem estreita", "bump_gate": "portão",
