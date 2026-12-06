@@ -31,7 +31,9 @@ import shapely.wkb
 # 2: tabelas nos, ruas e arestas (malha para rotas a pé sem internet).
 # 3: sem a tabela trechos (as ruas com nome saem das arestas, sem repetir); pontos do meio simplificados
 #    (tolerância de 1 m) e cada aresta em todas as células que ela cruza.
-VERSAO_FORMATO = 3
+# 4: faixas.detalhes (piso tátil, ilha, guia rebaixada ou alta), tabela obstaculos (barreiras nas vias a pé)
+#    e arestas.calcada (de que lado a rua tem calçada). Colunas e tabela novas: o app antigo continua lendo o resto.
+VERSAO_FORMATO = 4
 
 REGIOES = {
     "norte": ["AC", "AP", "AM", "PA", "RO", "RR", "TO"],
@@ -231,6 +233,73 @@ def tipo_faixa(t):
     return None
 
 
+def detalhes_faixa(t):
+    """Detalhes da travessia importantes para quem é cego, separados por "|": tatil, ilha, guia rebaixada, guia alta."""
+    d = []
+    if t.get("tactile_paving") in ("yes", "contrasted", "primitive", "incorrect"):
+        d.append("tatil")
+    if t.get("crossing:island") == "yes" or t.get("crossing") == "island":
+        d.append("ilha")
+    k = t.get("kerb")
+    if k in ("lowered", "flush", "no"):
+        d.append("guia rebaixada")
+    elif k in ("raised", "yes"):
+        d.append("guia alta")
+    return "|".join(d)
+
+
+# Barreiras numa via a pé (nó): o que falar.
+OBSTACULOS = {
+    "bollard": "frade", "block": "bloco de concreto", "chain": "corrente", "rope": "corda",
+    "gate": "portão", "swing_gate": "portão", "kissing_gate": "portão", "wicket_gate": "portão",
+    "lift_gate": "cancela", "turnstile": "catraca", "full-height_turnstile": "catraca",
+    "cycle_barrier": "barreira de bicicleta", "stile": "passagem estreita", "bump_gate": "portão",
+    "jersey_barrier": "barreira de concreto", "planter": "vaso de plantas", "log": "tronco",
+}
+
+
+def tipo_obstaculo(t):
+    b = t.get("barrier")
+    if b == "kerb":
+        k = t.get("kerb")
+        if k in ("lowered", "flush", "no"):
+            return "guia rebaixada"
+        if k in ("raised", "yes", None):
+            return "degrau"
+        return None
+    return OBSTACULOS.get(b)
+
+
+def calcada(t):
+    """Calçada da rua (no sentido em que a via foi desenhada): -1 não se sabe, 0 sem calçada, 1 só à esquerda,
+    2 só à direita, 3 dos dois lados (também quando está desenhada à parte)."""
+    tem = lambda v: v in ("yes", "separate", "both")
+    s = t.get("sidewalk")
+    esq, dir_ = t.get("sidewalk:left"), t.get("sidewalk:right")
+    b = t.get("sidewalk:both")
+    if b is not None:
+        return 3 if tem(b) else 0 if b == "no" else -1
+    if s in ("both", "separate", "yes"):
+        return 3
+    if s in ("no", "none"):
+        return 0
+    if s == "left":
+        return 1
+    if s == "right":
+        return 2
+    if esq is not None or dir_ is not None:
+        e, d = tem(esq), tem(dir_)
+        if e and d:
+            return 3
+        if e and dir_ == "no":
+            return 1
+        if d and esq == "no":
+            return 2
+        if esq == "no" and dir_ == "no":
+            return 0
+    return -1
+
+
 def slug(s):
     s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()
     return "".join(c if c.isalnum() else "-" for c in s).strip("-")
@@ -244,7 +313,9 @@ class Coletor(osmium.SimpleHandler):
         self.nos = {}         # nó da malha -> (lat, lon)
         self.wkb = osmium.geom.WKBFactory()
         self.locais = []      # (id, nome, etiquetas, lat, lon)
-        self.faixas = []      # (id, tipo, lat, lon)
+        self.faixas = []      # (id, tipo, lat, lon, detalhes)
+        self.barreiras = {}   # nó com barreira -> (tipo, lat, lon); só vira obstáculo se estiver numa via a pé
+        self.obstaculos = []  # (id, tipo, lat, lon)
         self.nomes = []       # nome de exibição
         self.indice_nome = {}  # nome em minúsculas -> índice
         self.rua_do_no = {}   # nó -> índice do primeiro nome de rua que passa nele
@@ -257,8 +328,12 @@ class Coletor(osmium.SimpleHandler):
         if e_faixa(t):
             tipo = tipo_faixa(t)
             if tipo:
-                self.faixas.append((n.id, tipo, n.location.lat, n.location.lon))
+                self.faixas.append((n.id, tipo, n.location.lat, n.location.lon, detalhes_faixa(t)))
             return
+        if "barrier" in t:
+            ob = tipo_obstaculo(t)
+            if ob and n.location.valid():
+                self.barreiras[n.id] = (ob, n.location.lat, n.location.lon)
         if e_local(t):
             self.locais.append((f"n{n.id}", t.get("name", ""), etiquetas(t), n.location.lat, n.location.lon))
 
@@ -273,6 +348,12 @@ class Coletor(osmium.SimpleHandler):
                 self.locais.append((f"w{w.id}", nome or "", f"highway={t['highway']};bridge=yes", meio.lat, meio.lon))
         if e_via_pe(t):
             self.malha(w, t, nome)
+            # Barreiras nos nós desta via a pé viram obstáculos (uma vez só).
+            if self.barreiras:
+                for nd in w.nodes:
+                    b = self.barreiras.pop(nd.ref, None)
+                    if b:
+                        self.obstaculos.append((nd.ref, b[0], b[1], b[2]))
         elif t.get("highway") in RUAS and nome:
             self.malha(w, t, nome, tipo=6)
         if t.get("highway") not in RUAS or not nome:
@@ -313,6 +394,7 @@ class Coletor(osmium.SimpleHandler):
         """Corta a via nas esquinas: cada pedaço entre dois nós da malha vira uma aresta."""
         idx = self.indice(nome) if nome else -1
         tipo = tipo_via(t) if tipo is None else tipo
+        cal = calcada(t) if tipo in (0, 5) else -1
         inicio = None   # (ref, lat, lon)
         meio = []       # pontos entre as esquinas
         metros = 0.0
@@ -337,7 +419,7 @@ class Coletor(osmium.SimpleHandler):
                 self.nos[inicio[0]] = (inicio[1], inicio[2])
                 self.nos[nd.ref] = (lat, lon)
                 self.arestas.append((inicio[0], nd.ref, round(metros, 1), idx, tipo, pts.tobytes(),
-                                     (inicio[1] + lat) / 2, (inicio[2] + lon) / 2))
+                                     (inicio[1] + lat) / 2, (inicio[2] + lon) / 2, cal))
                 inicio = (nd.ref, lat, lon); meio = []; metros = 0.0
             else:
                 meio.append((lat, lon))
@@ -367,7 +449,7 @@ class Coletor(osmium.SimpleHandler):
             self.locais.append((f"{origem}{a.orig_id()}", t.get("name", ""), etiquetas(t), p.y, p.x))
 
 
-def escrever_db(caminho, nome, locais, nomes, cruz, faixas, arestas=(), nos=None):
+def escrever_db(caminho, nome, locais, nomes, cruz, faixas, arestas=(), nos=None, obstaculos=()):
     if os.path.exists(caminho):
         os.remove(caminho)
     db = sqlite3.connect(caminho)
@@ -375,10 +457,11 @@ def escrever_db(caminho, nome, locais, nomes, cruz, faixas, arestas=(), nos=None
         CREATE TABLE info(chave TEXT PRIMARY KEY, valor TEXT);
         CREATE TABLE locais(id TEXT, nome TEXT, etiquetas TEXT, lat REAL, lon REAL, celula INTEGER);
         CREATE TABLE cruzamentos(id INTEGER, ruas TEXT, lat REAL, lon REAL, celula INTEGER);
-        CREATE TABLE faixas(id INTEGER, tipo TEXT, lat REAL, lon REAL, celula INTEGER);
+        CREATE TABLE faixas(id INTEGER, tipo TEXT, lat REAL, lon REAL, celula INTEGER, detalhes TEXT);
+        CREATE TABLE obstaculos(id INTEGER, tipo TEXT, lat REAL, lon REAL, celula INTEGER);
         CREATE TABLE nos(id INTEGER PRIMARY KEY, lat REAL, lon REAL);
         CREATE TABLE ruas(id INTEGER PRIMARY KEY, nome TEXT);
-        CREATE TABLE arestas(a INTEGER, b INTEGER, metros REAL, rua INTEGER, tipo INTEGER, pontos BLOB, celula INTEGER);
+        CREATE TABLE arestas(a INTEGER, b INTEGER, metros REAL, rua INTEGER, tipo INTEGER, pontos BLOB, celula INTEGER, calcada INTEGER);
     """)
     db.executemany("INSERT INTO info VALUES(?,?)", [
         ("versao", str(VERSAO_FORMATO)), ("nome", nome),
@@ -387,11 +470,12 @@ def escrever_db(caminho, nome, locais, nomes, cruz, faixas, arestas=(), nos=None
     db.executemany("INSERT INTO locais VALUES(?,?,?,?,?,?)", ((i, n, e, la, lo, celula(la, lo)) for i, n, e, la, lo in locais))
     db.executemany("INSERT INTO cruzamentos VALUES(?,?,?,?,?)",
                    ((i, "|".join(sorted(nomes[x] for x in s)), la, lo, celula(la, lo)) for i, s, la, lo in cruz))
-    db.executemany("INSERT INTO faixas VALUES(?,?,?,?,?)", ((i, t, la, lo, celula(la, lo)) for i, t, la, lo in faixas))
+    db.executemany("INSERT INTO faixas VALUES(?,?,?,?,?,?)", ((i, t, la, lo, celula(la, lo), d) for i, t, la, lo, d in faixas))
+    db.executemany("INSERT INTO obstaculos VALUES(?,?,?,?,?)", ((i, t, la, lo, celula(la, lo)) for i, t, la, lo in obstaculos))
     if arestas:
         usados_nos = set()
         usadas_ruas = set()
-        for a, b, _, r, _, _, _, _ in arestas:
+        for a, b, _, r, _, _, _, _, _ in arestas:
             usados_nos.add(a); usados_nos.add(b)
             if r >= 0:
                 usadas_ruas.add(r)
@@ -399,16 +483,17 @@ def escrever_db(caminho, nome, locais, nomes, cruz, faixas, arestas=(), nos=None
         db.executemany("INSERT INTO ruas VALUES(?,?)", ((r, nomes[r]) for r in usadas_ruas))
         def linhas():
             # Uma linha por célula que a aresta cruza: assim a busca por células acha também as arestas longas.
-            for a, b, m, r, t, p, la, lo in arestas:
+            for a, b, m, r, t, p, la, lo, cal in arestas:
                 meio = array.array("i"); meio.frombytes(p)
                 pontos = [nos[a]] + [(meio[i] / 1e6, meio[i + 1] / 1e6) for i in range(0, len(meio), 2)] + [nos[b]]
                 for cel in celulas_da_linha(pontos):
-                    yield (a, b, m, r, t, p, cel)
-        db.executemany("INSERT INTO arestas VALUES(?,?,?,?,?,?,?)", linhas())
+                    yield (a, b, m, r, t, p, cel, cal)
+        db.executemany("INSERT INTO arestas VALUES(?,?,?,?,?,?,?,?)", linhas())
     db.executescript("""
         CREATE INDEX locais_celula ON locais(celula);
         CREATE INDEX cruzamentos_celula ON cruzamentos(celula);
         CREATE INDEX faixas_celula ON faixas(celula);
+        CREATE INDEX obstaculos_celula ON obstaculos(celula);
         CREATE INDEX arestas_celula ON arestas(celula);
     """)
     db.commit()
@@ -452,20 +537,21 @@ def main():
     c.apply_file(origem, locations=True, idx="flex_mem")
     c.esquinas = frozenset()
     print(f"{len(c.locais)} locais, {len(c.cruzamentos)} cruzamentos, "
-          f"{len(c.faixas)} faixas, {len(c.arestas)} arestas, {len(c.estados)} estados, {len(c.cidades)} cidades", flush=True)
+          f"{len(c.faixas)} faixas, {len(c.obstaculos)} obstáculos, {len(c.arestas)} arestas, {len(c.estados)} estados, {len(c.cidades)} cidades", flush=True)
 
     loc_lat = np.array([x[3] for x in c.locais]); loc_lon = np.array([x[4] for x in c.locais])
     cruz = [(k, v[0], v[1], v[2]) for k, v in c.cruzamentos.items()]
     cz_lat = np.array([x[2] for x in cruz]); cz_lon = np.array([x[3] for x in cruz])
     fx_lat = np.array([x[2] for x in c.faixas]); fx_lon = np.array([x[3] for x in c.faixas])
     ar_lat = np.array([x[6] for x in c.arestas]); ar_lon = np.array([x[7] for x in c.arestas])
+    ob_lat = np.array([x[2] for x in c.obstaculos]); ob_lon = np.array([x[3] for x in c.obstaculos])
 
     def recorte(geom):
         ml, mc, mf = dentro(geom, loc_lat, loc_lon), dentro(geom, cz_lat, cz_lon), dentro(geom, fx_lat, fx_lon)
-        ma = dentro(geom, ar_lat, ar_lon)
+        ma, mo = dentro(geom, ar_lat, ar_lon), dentro(geom, ob_lat, ob_lon)
         return ([c.locais[i] for i in np.nonzero(ml)[0]],
                 [cruz[i] for i in np.nonzero(mc)[0]], [c.faixas[i] for i in np.nonzero(mf)[0]],
-                [c.arestas[i] for i in np.nonzero(ma)[0]])
+                [c.arestas[i] for i in np.nonzero(ma)[0]], [c.obstaculos[i] for i in np.nonzero(mo)[0]])
 
     # Cidades de cada estado: pelo código IBGE; sem código, pelo estado que contém a cidade.
     cidades_uf = {uf: [] for uf in REGIOES[regiao]}
@@ -489,9 +575,9 @@ def main():
                 continue
             geom = shapely.union_all(gs)
         geom = shapely.buffer(geom, MARGEM_CIDADE)
-        locais, cz, fx, ar = recorte(geom)
+        locais, cz, fx, ar, ob = recorte(geom)
         db = os.path.join(tmp, f"estado-{uf.lower()}.db")
-        escrever_db(db, NOME_UF[uf], locais, c.nomes, cz, fx, ar, c.nos)
+        escrever_db(db, NOME_UF[uf], locais, c.nomes, cz, fx, ar, c.nos, ob)
         gz = comprimido(db)
         arq_estado = f"estado-{uf.lower()}{sufixo}.db.gz"
         arq_cidades = f"cidades-{uf.lower()}{sufixo}.bin"
@@ -511,9 +597,9 @@ def main():
         with open(os.path.join(saida, arq_cidades), "wb") as bin_:
             for nome, ibge, g in sorted(cidades_uf[uf], key=lambda x: slug(x[0])):
                 gb = shapely.buffer(g, MARGEM_CIDADE)
-                l2, c2, f2, a2 = recorte(gb)
+                l2, c2, f2, a2, o2 = recorte(gb)
                 db2 = os.path.join(tmp, "cidade.db")
-                escrever_db(db2, nome, l2, c.nomes, c2, f2, a2, c.nos)
+                escrever_db(db2, nome, l2, c.nomes, c2, f2, a2, c.nos, o2)
                 dados = comprimido(db2)
                 bin_.write(dados)
                 cx0, cy0, cx1, cy1 = gb.bounds

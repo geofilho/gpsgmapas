@@ -51,7 +51,7 @@ jobs:
           osmium tags-filter regiao.osm.pbf \
             nwr/amenity nwr/shop nwr/tourism nwr/leisure nwr/healthcare nwr/office=government \
             n/highway=bus_stop,crossing,traffic_signals nwr/railway=station,halt,subway_entrance,tram_stop \
-            n/traffic_calming n/railway=level_crossing,crossing \
+            n/traffic_calming n/railway=level_crossing,crossing n/barrier \
             n/public_transport=platform nwr/public_transport=station nwr/aeroway=aerodrome,terminal \
             w/highway r/boundary=administrative \
             -o filtrado.osm.pbf

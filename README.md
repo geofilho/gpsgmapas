@@ -3,7 +3,7 @@
 Mapas para usar sem internet no app GPSG (GPS falado para pessoas cegas e com baixa visão).
 
 Todo mês o GitHub Actions baixa as regiões do Brasil do [Geofabrik](https://download.geofabrik.de/south-america/brazil.html),
-separa o que o GPSG usa (ruas, cruzamentos, pontos de interesse, faixas de pedestre, semáforos e pontos de ônibus)
+separa o que o GPSG usa (ruas, cruzamentos, pontos de interesse, faixas de pedestre com piso tátil, ilha e guia, semáforos, pontos de ônibus, obstáculos nas calçadas, como frades e portões, e de que lado cada rua tem calçada)
 e publica um arquivo por estado e as cidades de cada estado, nas Releases deste repositório.
 
 - `gerar.py` gera os mapas de uma região.
