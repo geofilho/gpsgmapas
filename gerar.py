@@ -33,7 +33,13 @@ import shapely.wkb
 #    (tolerância de 1 m) e cada aresta em todas as células que ela cruza.
 # 4: faixas.detalhes (piso tátil, ilha, guia rebaixada ou alta), tabela obstaculos (barreiras nas vias a pé)
 #    e arestas.calcada (de que lado a rua tem calçada). Colunas e tabela novas: o app antigo continua lendo o resto.
-VERSAO_FORMATO = 4
+# 5: tabela contornos (a beirada dos lugares grandes, simplificada), para medir a distância até a beirada e não até o meio.
+VERSAO_FORMATO = 5
+
+# Contorno: só de lugares com pelo menos esta diagonal (metros); simplificado com esta tolerância; no máximo tantos pontos.
+CONTORNO_MIN_M = 15.0
+CONTORNO_TOL_M = 2.0
+CONTORNO_MAX_PONTOS = 40
 
 REGIOES = {
     "norte": ["AC", "AP", "AM", "PA", "RO", "RR", "TO"],
@@ -313,6 +319,7 @@ class Coletor(osmium.SimpleHandler):
         self.nos = {}         # nó da malha -> (lat, lon)
         self.wkb = osmium.geom.WKBFactory()
         self.locais = []      # (id, nome, etiquetas, lat, lon)
+        self.contornos = {}   # id do local -> pontos da beirada em bytes (int32 lat, lon * 1e6)
         self.faixas = []      # (id, tipo, lat, lon, detalhes)
         self.barreiras = {}   # nó com barreira -> (tipo, lat, lon); só vira obstáculo se estiver numa via a pé
         self.obstaculos = []  # (id, tipo, lat, lon)
@@ -446,16 +453,49 @@ class Coletor(osmium.SimpleHandler):
             except Exception:
                 return
             origem = "w" if a.from_way() else "r"
-            self.locais.append((f"{origem}{a.orig_id()}", t.get("name", ""), etiquetas(t), p.y, p.x))
+            ident = f"{origem}{a.orig_id()}"
+            self.locais.append((ident, t.get("name", ""), etiquetas(t), p.y, p.x))
+            c = contorno(g)
+            if c is not None:
+                self.contornos[ident] = c
 
 
-def escrever_db(caminho, nome, locais, nomes, cruz, faixas, arestas=(), nos=None, obstaculos=()):
+def contorno(g):
+    """Beirada do maior pedaço da área, simplificada (int32 lat, lon * 1e6); None para lugares pequenos."""
+    try:
+        if g.geom_type == "MultiPolygon":
+            g = max(g.geoms, key=lambda x: x.area)
+        if g.geom_type != "Polygon" or g.is_empty:
+            return None
+        x0, y0, x1, y1 = g.bounds
+        if distancia(y0, x0, y1, x1) < CONTORNO_MIN_M:
+            return None
+        anel = shapely.Polygon(g.exterior)
+        tol = CONTORNO_TOL_M / 111320.0
+        while True:
+            s = shapely.simplify(anel, tol, preserve_topology=True)
+            pts = list(s.exterior.coords)[:-1] if s.geom_type == "Polygon" and not s.is_empty else []
+            if len(pts) <= CONTORNO_MAX_PONTOS or tol > 0.01:
+                break
+            tol *= 2
+        if len(pts) < 3:
+            return None
+        arr = array.array("i")
+        for lon, lat in pts:
+            arr.append(int(round(lat * 1e6))); arr.append(int(round(lon * 1e6)))
+        return arr.tobytes()
+    except Exception:
+        return None
+
+
+def escrever_db(caminho, nome, locais, nomes, cruz, faixas, arestas=(), nos=None, obstaculos=(), contornos=None):
     if os.path.exists(caminho):
         os.remove(caminho)
     db = sqlite3.connect(caminho)
     db.executescript("""
         CREATE TABLE info(chave TEXT PRIMARY KEY, valor TEXT);
         CREATE TABLE locais(id TEXT, nome TEXT, etiquetas TEXT, lat REAL, lon REAL, celula INTEGER);
+        CREATE TABLE contornos(id TEXT PRIMARY KEY, pontos BLOB);
         CREATE TABLE cruzamentos(id INTEGER, ruas TEXT, lat REAL, lon REAL, celula INTEGER);
         CREATE TABLE faixas(id INTEGER, tipo TEXT, lat REAL, lon REAL, celula INTEGER, detalhes TEXT);
         CREATE TABLE obstaculos(id INTEGER, tipo TEXT, lat REAL, lon REAL, celula INTEGER);
@@ -468,6 +508,8 @@ def escrever_db(caminho, nome, locais, nomes, cruz, faixas, arestas=(), nos=None
         ("fonte", "© colaboradores do OpenStreetMap (ODbL)"),
     ])
     db.executemany("INSERT INTO locais VALUES(?,?,?,?,?,?)", ((i, n, e, la, lo, celula(la, lo)) for i, n, e, la, lo in locais))
+    if contornos:
+        db.executemany("INSERT INTO contornos VALUES(?,?)", ((x[0], contornos[x[0]]) for x in locais if x[0] in contornos))
     db.executemany("INSERT INTO cruzamentos VALUES(?,?,?,?,?)",
                    ((i, "|".join(sorted(nomes[x] for x in s)), la, lo, celula(la, lo)) for i, s, la, lo in cruz))
     db.executemany("INSERT INTO faixas VALUES(?,?,?,?,?,?)", ((i, t, la, lo, celula(la, lo), d) for i, t, la, lo, d in faixas))
@@ -577,7 +619,7 @@ def main():
         geom = shapely.buffer(geom, MARGEM_CIDADE)
         locais, cz, fx, ar, ob = recorte(geom)
         db = os.path.join(tmp, f"estado-{uf.lower()}.db")
-        escrever_db(db, NOME_UF[uf], locais, c.nomes, cz, fx, ar, c.nos, ob)
+        escrever_db(db, NOME_UF[uf], locais, c.nomes, cz, fx, ar, c.nos, ob, c.contornos)
         gz = comprimido(db)
         arq_estado = f"estado-{uf.lower()}{sufixo}.db.gz"
         arq_cidades = f"cidades-{uf.lower()}{sufixo}.bin"
@@ -599,7 +641,7 @@ def main():
                 gb = shapely.buffer(g, MARGEM_CIDADE)
                 l2, c2, f2, a2, o2 = recorte(gb)
                 db2 = os.path.join(tmp, "cidade.db")
-                escrever_db(db2, nome, l2, c.nomes, c2, f2, a2, c.nos, o2)
+                escrever_db(db2, nome, l2, c.nomes, c2, f2, a2, c.nos, o2, c.contornos)
                 dados = comprimido(db2)
                 bin_.write(dados)
                 cx0, cy0, cx1, cy1 = gb.bounds
