@@ -34,7 +34,8 @@ import shapely.wkb
 # 4: faixas.detalhes (piso tátil, ilha, guia rebaixada ou alta), tabela obstaculos (barreiras nas vias a pé)
 #    e arestas.calcada (de que lado a rua tem calçada). Colunas e tabela novas: o app antigo continua lendo o resto.
 # 5: tabela contornos (a beirada dos lugares grandes, simplificada), para medir a distância até a beirada e não até o meio.
-VERSAO_FORMATO = 5
+# 6: locais.etiquetas com o endereço (addr:street e addr:housenumber), quando o mapa tem: a rota chega pela rua do endereço.
+VERSAO_FORMATO = 6
 
 # Contorno: só de lugares com pelo menos esta diagonal (metros); simplificado com esta tolerância; no máximo tantos pontos.
 CONTORNO_MIN_M = 15.0
@@ -66,7 +67,7 @@ UF_IBGE = {
 
 # Etiquetas guardadas de cada local; o app decide o grupo e o tipo falado a partir delas.
 CHAVES_LOCAL = ("amenity", "shop", "tourism", "leisure", "healthcare", "office", "highway", "railway", "religion",
-                "public_transport", "aeroway", "bus", "sport", "bridge")
+                "public_transport", "aeroway", "bus", "sport", "bridge", "addr:street", "addr:housenumber")
 RUAS = {
     "motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street",
     "pedestrian", "service", "road", "motorway_link", "trunk_link", "primary_link", "secondary_link",
