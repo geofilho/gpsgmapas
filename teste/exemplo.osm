@@ -34,4 +34,10 @@
   <node id="60" lat="-27.6030" lon="-48.5020"><tag k="leisure" v="pitch"/><tag k="sport" v="soccer"/></node>
   <node id="61" lat="-27.6040" lon="-48.5030"/><node id="62" lat="-27.6040" lon="-48.5028"/><node id="63" lat="-27.6040" lon="-48.5026"/>
   <way id="400"><nd ref="61"/><nd ref="62"/><nd ref="63"/><tag k="highway" v="footway"/><tag k="bridge" v="yes"/></way>
+  <!-- Números de casa: um ponto e um prédio -->
+  <node id="90" lat="-27.6005" lon="-48.5002"><tag k="addr:street" v="Rua Congonhas"/><tag k="addr:housenumber" v="120"/></node>
+  <node id="91" lat="-27.6012" lon="-48.5003"/><node id="92" lat="-27.6012" lon="-48.5001"/>
+  <node id="93" lat="-27.6014" lon="-48.5001"/><node id="94" lat="-27.6014" lon="-48.5003"/>
+  <way id="900"><nd ref="91"/><nd ref="92"/><nd ref="93"/><nd ref="94"/><nd ref="91"/>
+    <tag k="building" v="house"/><tag k="addr:street" v="Rua Congonhas"/><tag k="addr:housenumber" v="140"/></way>
 </osm>

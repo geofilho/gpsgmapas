@@ -35,7 +35,8 @@ import shapely.wkb
 #    e arestas.calcada (de que lado a rua tem calçada). Colunas e tabela novas: o app antigo continua lendo o resto.
 # 5: tabela contornos (a beirada dos lugares grandes, simplificada), para medir a distância até a beirada e não até o meio.
 # 6: locais.etiquetas com o endereço (addr:street e addr:housenumber), quando o mapa tem: a rota chega pela rua do endereço.
-VERSAO_FORMATO = 6
+# 7: tabela enderecos (rua, número e posição de cada casa ou prédio com número no mapa), para o Onde estou dizer o número sem internet.
+VERSAO_FORMATO = 7
 
 # Contorno: só de lugares com pelo menos esta diagonal (metros); simplificado com esta tolerância; no máximo tantos pontos.
 CONTORNO_MIN_M = 15.0
@@ -324,6 +325,7 @@ class Coletor(osmium.SimpleHandler):
         self.faixas = []      # (id, tipo, lat, lon, detalhes)
         self.barreiras = {}   # nó com barreira -> (tipo, lat, lon); só vira obstáculo se estiver numa via a pé
         self.obstaculos = []  # (id, tipo, lat, lon)
+        self.enderecos = []   # (rua, número, lat, lon)
         self.nomes = []       # nome de exibição
         self.indice_nome = {}  # nome em minúsculas -> índice
         self.rua_do_no = {}   # nó -> índice do primeiro nome de rua que passa nele
@@ -333,6 +335,8 @@ class Coletor(osmium.SimpleHandler):
 
     def node(self, n):
         t = n.tags
+        if "addr:housenumber" in t and "addr:street" in t and n.location.valid():
+            self.enderecos.append((t["addr:street"], t["addr:housenumber"], n.location.lat, n.location.lon))
         if e_faixa(t):
             tipo = tipo_faixa(t)
             if tipo:
@@ -447,12 +451,22 @@ class Coletor(osmium.SimpleHandler):
                 ibge = t.get("IBGE:GEOCODIGO") or t.get("ref:IBGE") or ""
                 self.cidades.append((t.get("name").strip(), ibge, g))
             return
+        com_numero = "addr:housenumber" in t and "addr:street" in t
+        if com_numero and not e_local(t):
+            try:
+                p = shapely.wkb.loads(self.wkb.create_multipolygon(a), hex=True).representative_point()
+            except Exception:
+                return
+            self.enderecos.append((t["addr:street"], t["addr:housenumber"], p.y, p.x))
+            return
         if e_local(t):
             try:
                 g = shapely.wkb.loads(self.wkb.create_multipolygon(a), hex=True)
                 p = g.representative_point()
             except Exception:
                 return
+            if com_numero:
+                self.enderecos.append((t["addr:street"], t["addr:housenumber"], p.y, p.x))
             origem = "w" if a.from_way() else "r"
             ident = f"{origem}{a.orig_id()}"
             self.locais.append((ident, t.get("name", ""), etiquetas(t), p.y, p.x))
@@ -489,7 +503,7 @@ def contorno(g):
         return None
 
 
-def escrever_db(caminho, nome, locais, nomes, cruz, faixas, arestas=(), nos=None, obstaculos=(), contornos=None):
+def escrever_db(caminho, nome, locais, nomes, cruz, faixas, arestas=(), nos=None, obstaculos=(), contornos=None, enderecos=()):
     if os.path.exists(caminho):
         os.remove(caminho)
     db = sqlite3.connect(caminho)
@@ -497,6 +511,7 @@ def escrever_db(caminho, nome, locais, nomes, cruz, faixas, arestas=(), nos=None
         CREATE TABLE info(chave TEXT PRIMARY KEY, valor TEXT);
         CREATE TABLE locais(id TEXT, nome TEXT, etiquetas TEXT, lat REAL, lon REAL, celula INTEGER);
         CREATE TABLE contornos(id TEXT PRIMARY KEY, pontos BLOB);
+        CREATE TABLE enderecos(rua TEXT, numero TEXT, lat REAL, lon REAL, celula INTEGER);
         CREATE TABLE cruzamentos(id INTEGER, ruas TEXT, lat REAL, lon REAL, celula INTEGER);
         CREATE TABLE faixas(id INTEGER, tipo TEXT, lat REAL, lon REAL, celula INTEGER, detalhes TEXT);
         CREATE TABLE obstaculos(id INTEGER, tipo TEXT, lat REAL, lon REAL, celula INTEGER);
@@ -515,6 +530,7 @@ def escrever_db(caminho, nome, locais, nomes, cruz, faixas, arestas=(), nos=None
                    ((i, "|".join(sorted(nomes[x] for x in s)), la, lo, celula(la, lo)) for i, s, la, lo in cruz))
     db.executemany("INSERT INTO faixas VALUES(?,?,?,?,?,?)", ((i, t, la, lo, celula(la, lo), d) for i, t, la, lo, d in faixas))
     db.executemany("INSERT INTO obstaculos VALUES(?,?,?,?,?)", ((i, t, la, lo, celula(la, lo)) for i, t, la, lo in obstaculos))
+    db.executemany("INSERT INTO enderecos VALUES(?,?,?,?,?)", ((r, n, la, lo, celula(la, lo)) for r, n, la, lo in enderecos))
     if arestas:
         usados_nos = set()
         usadas_ruas = set()
@@ -537,6 +553,7 @@ def escrever_db(caminho, nome, locais, nomes, cruz, faixas, arestas=(), nos=None
         CREATE INDEX cruzamentos_celula ON cruzamentos(celula);
         CREATE INDEX faixas_celula ON faixas(celula);
         CREATE INDEX obstaculos_celula ON obstaculos(celula);
+        CREATE INDEX enderecos_celula ON enderecos(celula);
         CREATE INDEX arestas_celula ON arestas(celula);
     """)
     db.commit()
@@ -580,7 +597,7 @@ def main():
     c.apply_file(origem, locations=True, idx="flex_mem")
     c.esquinas = frozenset()
     print(f"{len(c.locais)} locais, {len(c.cruzamentos)} cruzamentos, "
-          f"{len(c.faixas)} faixas, {len(c.obstaculos)} obstáculos, {len(c.arestas)} arestas, {len(c.estados)} estados, {len(c.cidades)} cidades", flush=True)
+          f"{len(c.faixas)} faixas, {len(c.obstaculos)} obstáculos, {len(c.enderecos)} endereços, {len(c.arestas)} arestas, {len(c.estados)} estados, {len(c.cidades)} cidades", flush=True)
 
     loc_lat = np.array([x[3] for x in c.locais]); loc_lon = np.array([x[4] for x in c.locais])
     cruz = [(k, v[0], v[1], v[2]) for k, v in c.cruzamentos.items()]
@@ -588,13 +605,15 @@ def main():
     fx_lat = np.array([x[2] for x in c.faixas]); fx_lon = np.array([x[3] for x in c.faixas])
     ar_lat = np.array([x[6] for x in c.arestas]); ar_lon = np.array([x[7] for x in c.arestas])
     ob_lat = np.array([x[2] for x in c.obstaculos]); ob_lon = np.array([x[3] for x in c.obstaculos])
+    en_lat = np.array([x[2] for x in c.enderecos]); en_lon = np.array([x[3] for x in c.enderecos])
 
     def recorte(geom):
         ml, mc, mf = dentro(geom, loc_lat, loc_lon), dentro(geom, cz_lat, cz_lon), dentro(geom, fx_lat, fx_lon)
-        ma, mo = dentro(geom, ar_lat, ar_lon), dentro(geom, ob_lat, ob_lon)
+        ma, mo, me = dentro(geom, ar_lat, ar_lon), dentro(geom, ob_lat, ob_lon), dentro(geom, en_lat, en_lon)
         return ([c.locais[i] for i in np.nonzero(ml)[0]],
                 [cruz[i] for i in np.nonzero(mc)[0]], [c.faixas[i] for i in np.nonzero(mf)[0]],
-                [c.arestas[i] for i in np.nonzero(ma)[0]], [c.obstaculos[i] for i in np.nonzero(mo)[0]])
+                [c.arestas[i] for i in np.nonzero(ma)[0]], [c.obstaculos[i] for i in np.nonzero(mo)[0]],
+                [c.enderecos[i] for i in np.nonzero(me)[0]])
 
     # Cidades de cada estado: pelo código IBGE; sem código, pelo estado que contém a cidade.
     cidades_uf = {uf: [] for uf in REGIOES[regiao]}
@@ -618,9 +637,9 @@ def main():
                 continue
             geom = shapely.union_all(gs)
         geom = shapely.buffer(geom, MARGEM_CIDADE)
-        locais, cz, fx, ar, ob = recorte(geom)
+        locais, cz, fx, ar, ob, en = recorte(geom)
         db = os.path.join(tmp, f"estado-{uf.lower()}.db")
-        escrever_db(db, NOME_UF[uf], locais, c.nomes, cz, fx, ar, c.nos, ob, c.contornos)
+        escrever_db(db, NOME_UF[uf], locais, c.nomes, cz, fx, ar, c.nos, ob, c.contornos, en)
         gz = comprimido(db)
         arq_estado = f"estado-{uf.lower()}{sufixo}.db.gz"
         arq_cidades = f"cidades-{uf.lower()}{sufixo}.bin"
@@ -633,16 +652,16 @@ def main():
             "caixa": [round(y0, 5), round(x0, 5), round(y1, 5), round(x1, 5)],
             "locais": len(locais), "cidades": [],
         }
-        print(f"{uf}: {len(locais)} locais, {len(ar)} arestas, {len(gz) // 1024} KB", flush=True)
+        print(f"{uf}: {len(locais)} locais, {len(en)} endereços, {len(ar)} arestas, {len(gz) // 1024} KB", flush=True)
 
         # Cidades, uma atrás da outra num arquivo só.
         inicio = 0
         with open(os.path.join(saida, arq_cidades), "wb") as bin_:
             for nome, ibge, g in sorted(cidades_uf[uf], key=lambda x: slug(x[0])):
                 gb = shapely.buffer(g, MARGEM_CIDADE)
-                l2, c2, f2, a2, o2 = recorte(gb)
+                l2, c2, f2, a2, o2, e2 = recorte(gb)
                 db2 = os.path.join(tmp, "cidade.db")
-                escrever_db(db2, nome, l2, c.nomes, c2, f2, a2, c.nos, o2, c.contornos)
+                escrever_db(db2, nome, l2, c.nomes, c2, f2, a2, c.nos, o2, c.contornos, e2)
                 dados = comprimido(db2)
                 bin_.write(dados)
                 cx0, cy0, cx1, cy1 = gb.bounds
