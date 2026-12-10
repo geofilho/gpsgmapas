@@ -184,6 +184,10 @@ SEM_NOME_LEISURE = {"pitch", "playground", "fitness_station", "sports_centre", "
 PASSARELA = {"footway", "path", "steps", "cycleway", "pedestrian"}
 
 
+# Vias que, sem nome, usam o código (ref) como nome.
+RODOVIA_REF = {"motorway", "trunk", "primary", "secondary", "tertiary"}
+
+
 def e_local(t):
     # Pontos de ônibus entram mesmo sem nome.
     if t.get("highway") == "bus_stop" or (t.get("public_transport") == "platform" and t.get("bus") == "yes"):
@@ -352,6 +356,10 @@ class Coletor(osmium.SimpleHandler):
     def way(self, w):
         t = w.tags
         nome = t.get("name")
+        # Rodovia sem nome no mapa (ex.: a BR-153 dentro de Araguaína): o código dela (ref) vira o nome, para o app poder
+        # dizer "Atravesse a BR-153" em vez de uma curva sem rua.
+        if not nome and t.get("highway") in RODOVIA_REF and t.get("ref"):
+            nome = t["ref"].split(";")[0].strip()
         # Passarela: calçada ou caminho que é ponte. Vira um local no meio do trecho.
         if t.get("highway") in PASSARELA and t.get("bridge") not in (None, "no"):
             pontos = [nd.location for nd in w.nodes if nd.location.valid()]
