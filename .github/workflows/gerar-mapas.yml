@@ -53,7 +53,7 @@ jobs:
             n/highway=bus_stop,crossing,traffic_signals nwr/railway=station,halt,subway_entrance,tram_stop \
             n/traffic_calming n/railway=level_crossing,crossing n/barrier \
             n/public_transport=platform nwr/public_transport=station nwr/aeroway=aerodrome,terminal \
-            w/highway r/boundary=administrative \
+            w/highway r/boundary=administrative wr/building \
             -o filtrado.osm.pbf
           rm regiao.osm.pbf
           ls -la filtrado.osm.pbf
