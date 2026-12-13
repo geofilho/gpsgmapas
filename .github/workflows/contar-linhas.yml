@@ -1,0 +1,37 @@
+name: Contar linhas de ônibus
+
+# Só análise: conta as linhas de ônibus do OpenStreetMap em Florianópolis. Não gera nem publica mapas.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Ferramentas
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+          pip install -q osmium
+      - name: Baixar a região Sul
+        run: |
+          ok=0
+          try() { echo "baixando $1"; curl -fsSL --retry "$2" --retry-delay 30 $3 -o sul.osm.pbf "$1" && ok=1; }
+          try "https://download.geofabrik.de/south-america/brazil/sul-latest.osm.pbf" 2 --retry-all-errors || true
+          [ $ok = 1 ] || try "https://download.openstreetmap.fr/extracts/south-america/brazil/south-latest.osm.pbf" 3 "" || true
+          [ $ok = 1 ] || try "https://download.geofabrik.de/south-america/brazil/sul-latest.osm.pbf" 8 --retry-all-errors || true
+          ls -la sul.osm.pbf
+      - name: Recortar Florianópolis (com as linhas inteiras)
+        run: |
+          osmium extract -s complete_ways -b -48.62,-27.85,-48.35,-27.37 sul.osm.pbf -o floripa.osm.pbf
+          rm sul.osm.pbf
+          ls -la floripa.osm.pbf
+      - name: Contar
+        run: python ferramentas/contar_linhas.py floripa.osm.pbf | tee contagem.txt; cat contagem.txt >> "$GITHUB_STEP_SUMMARY"
