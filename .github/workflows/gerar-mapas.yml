@@ -49,11 +49,14 @@ jobs:
       - name: Separar só o que o GPSG usa
         run: |
           osmium tags-filter regiao.osm.pbf \
-            nwr/amenity nwr/shop nwr/tourism nwr/leisure nwr/healthcare nwr/office=government \
+            nwr/amenity nwr/shop nwr/tourism nwr/leisure nwr/healthcare nwr/office nwr/craft nwr/emergency nwr/club nwr/historic \
+            nwr/natural=beach,peak,hill,bay,cape,wood,rock,stone,cliff,spring,cave_entrance,wetland,water,sand,dune,ridge,valley,waterfall,reef,strait \
+            nwr/place=neighbourhood,suburb,quarter,locality,hamlet,village,isolated_dwelling,farm,square,island,islet \
+            nwr/man_made=tower,water_tower,lighthouse,pier,bridge,communications_tower,mast,chimney,storage_tank,reservoir_covered,breakwater,groyne,obelisk,works,wastewater_plant,water_works,observatory,windmill,cross,flagpole \
             n/highway=bus_stop,crossing,traffic_signals nwr/railway=station,halt,subway_entrance,tram_stop \
             n/traffic_calming n/railway=level_crossing,crossing n/barrier \
             n/public_transport=platform nwr/public_transport=station nwr/aeroway=aerodrome,terminal \
-            w/highway r/boundary=administrative wr/building \
+            w/highway r/boundary=administrative nwr/building \
             -o filtrado.osm.pbf
           rm regiao.osm.pbf
           ls -la filtrado.osm.pbf

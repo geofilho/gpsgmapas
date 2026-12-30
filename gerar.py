@@ -72,7 +72,8 @@ UF_IBGE = {
 
 # Etiquetas guardadas de cada local; o app decide o grupo e o tipo falado a partir delas.
 CHAVES_LOCAL = ("amenity", "shop", "tourism", "leisure", "healthcare", "office", "highway", "railway", "religion",
-                "public_transport", "aeroway", "bus", "sport", "bridge", "addr:street", "addr:housenumber")
+                "public_transport", "aeroway", "bus", "sport", "bridge", "addr:street", "addr:housenumber",
+                "craft", "emergency", "club", "historic", "natural", "place", "man_made", "building")
 RUAS = {
     "motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street",
     "pedestrian", "service", "road", "motorway_link", "trunk_link", "primary_link", "secondary_link",
@@ -183,6 +184,9 @@ def celula(lat, lon):
 
 
 # Locais úteis que quase sempre estão sem nome no mapa; o app dá um nome pelo tipo ("Campo de futebol").
+# Bairros e localidades (com nome); cidade e estado não entram.
+LUGARES = {"neighbourhood", "suburb", "quarter", "locality", "hamlet", "village", "isolated_dwelling", "farm", "square",
+           "island", "islet"}
 SEM_NOME_AMENITY = {"atm", "toilets", "drinking_water", "taxi", "bicycle_rental"}
 SEM_NOME_LEISURE = {"pitch", "playground", "fitness_station", "sports_centre", "park", "track"}
 PASSARELA = {"footway", "path", "steps", "cycleway", "pedestrian"}
@@ -201,6 +205,14 @@ def e_local(t):
     if not t.get("name"):
         return False
     if any(k in t for k in ("amenity", "shop", "tourism", "leisure", "healthcare")):
+        return True
+    # Grupos extras (30/12, para ter os lugares que o Soundscape mostra): empresas e escritórios, oficinas, emergência,
+    # clubes, lugares históricos, natureza, bairros e localidades, construções (torre, farol) e prédios com nome.
+    if any(k in t for k in ("office", "craft", "emergency", "club", "historic", "natural", "man_made")):
+        return True
+    if t.get("place") in LUGARES:
+        return True
+    if t.get("building", "no") != "no":
         return True
     return (t.get("office") == "government" or t.get("railway") in FERROVIA or t.get("aeroway") in AEROPORTO
             or t.get("public_transport") == "station")
@@ -491,6 +503,9 @@ class Coletor(osmium.SimpleHandler):
             origem = "w" if a.from_way() else "r"
             ident = f"{origem}{a.orig_id()}"
             self.locais.append((ident, t.get("name", ""), etiquetas(t), p.y, p.x))
+            # Bairro e localidade ficam só como ponto: a beirada de um bairro inteiro deixaria tudo "dentro" dele.
+            if t.get("place") in LUGARES and t.get("place") != "square":
+                return
             c = contorno(g)
             if c is not None:
                 self.contornos[ident] = c
